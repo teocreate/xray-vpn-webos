@@ -3,7 +3,8 @@
 # Lives at /media/developer/xrayvpn/vpnctl. Logs: xray.log (xray), watch.log (watchdog).
 # Usage (run as root):
 #   vpnctl start | stop | restart | status
-#   vpnctl autostart on|off   - start at TV boot via webosbrew init.d
+#   vpnctl autostart on|off   - start the tunnel at TV boot via webosbrew init.d
+#   vpnctl daemon start|stop|status - vpnd, the small root command server the app talks to (see vpnd.js)
 #   vpnctl _boot / _watch     - internal
 #
 # While the tunnel is wanted (.want exists) a watchdog keeps it alive: it restarts xray if it
@@ -21,6 +22,9 @@ WPID="$DIR/watch.pid"
 WANT="$DIR/.want"
 FAILED="$DIR/.failed"
 AUTOSTART_FLAG="$DIR/.autostart"
+DPID="$DIR/vpnd.pid"
+DTOKEN="$DIR/.token"
+DSUM="$DIR/vpnd.sum"
 HOOK=/var/lib/webosbrew/init.d/70-xrayvpn
 
 # Keep the Go heap small on this ~800 MB TV; xray itself is protected from the OOM killer below.
@@ -194,17 +198,62 @@ do_status() {
     [ -f "$AUTOSTART_FLAG" ] && echo "enabled" || echo "disabled"
 }
 
+# The init.d hook also starts vpnd, so it stays installed; the flag decides whether the tunnel starts at boot.
+install_hook() { mkdir -p /var/lib/webosbrew/init.d; ln -sf "$DIR/boot_hook.sh" "$HOOK"; }
+
 do_autostart() {
     case "${1:-}" in
-        on)  mkdir -p /var/lib/webosbrew/init.d; ln -sf "$DIR/boot_hook.sh" "$HOOK"; touch "$AUTOSTART_FLAG"; echo "Autostart enabled." ;;
-        off) rm -f "$HOOK" "$AUTOSTART_FLAG"; echo "Autostart disabled." ;;
+    on)  install_hook; touch "$AUTOSTART_FLAG"; echo "Autostart enabled." ;;
+        off) rm -f "$AUTOSTART_FLAG"; echo "Autostart disabled." ;;
         *)   echo "Usage: vpnctl autostart on|off" >&2; return 1 ;;
     esac
 }
 
+# vpnd: root command server on 127.0.0.1:18099 for the app (independent of the Homebrew Channel service).
+sum_of() { sha256sum < "$1" 2>/dev/null | cut -d' ' -f1; }
+
+start_vpnd() {
+    [ -f "$DIR/vpnd.js" ] || { echo "vpnd.js missing in $DIR" >&2; return 1; }
+    if [ ! -s "$DTOKEN" ]; then
+        ( umask 077; head -c 24 /dev/urandom | od -An -tx1 | tr -d ' 
+' > "$DTOKEN" )
+    fi
+    chmod 600 "$DTOKEN"
+    rm -f "$DPID.new"
+    setsid node "$DIR/vpnd.js" >>"$DIR/vpnd.log" 2>&1 &
+    echo $! > "$DPID"
+    sum_of "$DIR/vpnd.js" > "$DSUM"
+    echo -1000 > "/proc/$(cat "$DPID")/oom_score_adj" 2>/dev/null || true
+    sleep 1
+    alive "$DPID"
+}
+
+do_daemon() {
+    case "${1:-}" in
+        start)
+            install_hook
+            if alive "$DPID"; then
+                # New vpnd.js shipped with an app update: restart it, detached, so it works even when this very
+                # command was run through the daemon that is being replaced.
+                if [ "$(sum_of "$DIR/vpnd.js")" != "$(cat "$DSUM" 2>/dev/null)" ]; then
+                    setsid sh -c "sleep 1; kill $(cat '$DPID') 2>/dev/null; sleep 1; '$DIR/vpnctl' daemon start" >/dev/null 2>&1 &
+                    echo "vpnd will restart with the new version."
+                else
+                    echo "vpnd already running (pid $(cat "$DPID"))."
+                fi
+                return 0
+            fi
+            start_vpnd && echo "vpnd started (pid $(cat "$DPID"))." || { echo "vpnd failed to start, see $DIR/vpnd.log" >&2; return 1; } ;;
+        stop) alive "$DPID" && kill "$(cat "$DPID")" 2>/dev/null; rm -f "$DPID"; echo "vpnd stopped." ;;
+        status) alive "$DPID" && echo "vpnd running (pid $(cat "$DPID"))." || echo "vpnd not running." ;;
+        *) echo "Usage: vpnctl daemon start|stop|status" >&2; return 1 ;;
+    esac
+}
+
 do_boot() {
-    [ -f "$AUTOSTART_FLAG" ] || exit 0
     exec >>"$DIR/boot.log" 2>&1
+    alive "$DPID" || start_vpnd
+    [ -f "$AUTOSTART_FLAG" ] || exit 0
     echo "[$(date)] boot: waiting for network..."
     wait_route 90
     echo "[$(date)] boot: starting tunnel"
@@ -217,7 +266,8 @@ case "${1:-}" in
     restart) do_stop; do_start ;;
     status) do_status ;;
     autostart) shift; do_autostart "${1:-}" ;;
+    daemon) shift; do_daemon "${1:-}" ;;
     _boot) do_boot ;;
     _watch) do_watch ;;
-    *) echo "Usage: vpnctl {start|stop|restart|status|autostart on|off}" >&2; exit 1 ;;
+    *) echo "Usage: vpnctl {start|stop|restart|status|autostart on|off|daemon start|stop|status}" >&2; exit 1 ;;
 esac

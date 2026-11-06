@@ -5,5 +5,5 @@ set -e
 cd "$(dirname "$0")/.."
 rm -rf .build/pkg; mkdir -p .build/pkg/tv
 cp -r app/. .build/pkg/
-cp tv/vpnctl tv/boot_hook.sh .build/pkg/tv/
+cp tv/vpnctl tv/boot_hook.sh tv/vpnd.js .build/pkg/tv/
 echo .build/pkg

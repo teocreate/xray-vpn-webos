@@ -101,6 +101,8 @@ sh scripts/release.sh           # → dist/*.ipk, dist/*-unpacked.zip, dist/SHA2
 
 The app is a plain web app (ES5, Chromium 53 on webOS 4). It runs root commands through the Homebrew Channel's `luna://org.webosbrew.hbchannel.service/exec`, writes an Xray config, validates it with `xray run -test` and starts `vpnctl`. Subscriptions are downloaded on the TV with `curl`.
 
+**Root command channel.** The Homebrew Channel service that runs the commands is stopped by webOS when idle and sometimes stays registered but dead, after which every command hangs. So the app also installs `vpnd` (`tv/vpnd.js`): a small Node server that `vpnctl` starts at boot, listening on `127.0.0.1:18099` only and protected by a random token in `/media/developer/xrayvpn/.token` (root-only; the app keeps a copy in its local storage). The app talks to `vpnd` first and falls back to the Homebrew Channel service if `vpnd` is not up. `vpnctl daemon start|stop|status` controls it.
+
 Things worth knowing, found the hard way on a 4.4 kernel:
 
 - **`rp_filter` must be off while the tunnel is up.** The server's replies arrive on `wlan0` but the return route points at `xray-tun`; with strict reverse-path filtering the kernel silently drops them. `vpnctl` disables it and restores the original values on stop.
@@ -114,7 +116,7 @@ Some providers hand out servers only to known clients or to a limited number of 
 
 ## Security notes
 
-- The TV runs Xray as root and the app executes shell commands as root via Homebrew Channel. Only install on a TV you control.
+- The TV runs Xray as root and the app executes shell commands as root, via the Homebrew Channel service or via `vpnd`. `vpnd` accepts connections from the TV itself only (`127.0.0.1`) and only with the secret token, but anything that can read the app's local storage or `/media/developer/xrayvpn/.token` can run commands as root, so install only on a TV you control. `vpnctl daemon stop` stops it; delete `/var/lib/webosbrew/init.d/70-xrayvpn` to stop it starting at boot.
 - Subscription URLs and servers are stored in the app's local storage on the TV and in `/media/developer/xrayvpn/config.json`; they are never sent anywhere else.
 - Run `vpnctl autostart off` if you want nothing to start at boot.
 

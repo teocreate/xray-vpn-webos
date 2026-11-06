@@ -9,9 +9,12 @@
   var BASE = 'https://github.com/XTLS/Xray-core/releases/download/' + XRAY_TAG;
 
   // Copy helper scripts when they differ (mv = new inode, safe while an old vpnctl is running).
-  var SYNC = 'mkdir -p ' + DIR + '; for f in vpnctl boot_hook.sh; do [ -f ' + APP + '/tv/$f ] || continue; ' +
+  var SYNC = 'mkdir -p ' + DIR + '; for f in vpnctl boot_hook.sh vpnd.js; do [ -f ' + APP + '/tv/$f ] || continue; ' +
     'tr -d "\\r" <' + APP + '/tv/$f >' + DIR + '/$f.new && { if cmp -s ' + DIR + '/$f.new ' + DIR + '/$f; then rm -f ' + DIR + '/$f.new; else mv ' + DIR + '/$f.new ' + DIR + '/$f; fi; }; ' +
     'chmod +x ' + DIR + '/$f; done; echo XV_OK';
+
+  // Start vpnd (the root command server the app prefers over the Homebrew Channel service) and print its token.
+  var DAEMON = DIR + '/vpnctl daemon start >/dev/null 2>&1; cat ' + DIR + '/.token 2>/dev/null';
 
   var HAVE_XRAY = '[ -x ' + DIR + '/xray ] && echo 1 || echo 0';
 
@@ -34,7 +37,11 @@
       // An empty or odd reply means the service answered badly (it does that while the TV is still booting),
       // not that the files are missing: flag it as retryable, never as "Xray-core could not be installed".
       if (out.indexOf('XV_OK') < 0) throw flaky(out.trim() || 'empty reply from the root service');
-      return sh(HAVE_XRAY, 10000);
+      // Best effort: without vpnd everything still works through the Homebrew Channel service.
+      return sh(DAEMON, 15000).then(function (o) {
+        var m = /[0-9a-f]{48}/.exec(o);
+        if (m && root.Luna.setToken) root.Luna.setToken(m[0]);
+      }, function () { /* ignore */ }).then(function () { return sh(HAVE_XRAY, 10000); });
     }).then(function (out) {
       var v = out.trim();
       if (v === '1') return false;

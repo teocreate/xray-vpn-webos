@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- **`vpnd`, a second root command channel.** The Homebrew Channel service that the app relied on is stopped by webOS when idle and can stay registered but dead, which made every command (connect, status, add a subscription) hang until a reboot. `tv/vpnd.js` is a small Node server started at boot by `vpnctl` (it also installs the init.d hook, so it runs even with tunnel autostart off), listening on `127.0.0.1:18099` with a random token (`.token`, root-only). The app installs it on first launch, uses it first and falls back to the Homebrew Channel service. Tested by killing that service: commands through `vpnd` still answer in milliseconds.
+- `vpnctl daemon start|stop|status`; `install.sh` and `stage.sh` ship and start it.
+
 ## 0.3.2
 
 - The active server in the list is tagged "Current" / "Текущий" instead of repeating the "Connected" status shown on the left.

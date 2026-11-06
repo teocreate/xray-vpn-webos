@@ -81,7 +81,8 @@ tv "mkdir -p $DIR; $DIR/vpnctl stop >/dev/null 2>&1 || true"
 tvcp "$TMP/xray" "$DIR/xray"
 tvcp "$ROOT/tv/vpnctl" "$DIR/vpnctl"
 tvcp "$ROOT/tv/boot_hook.sh" "$DIR/boot_hook.sh"
-tv "sed -i 's/\\r\$//' $DIR/vpnctl $DIR/boot_hook.sh; chmod +x $DIR/xray $DIR/vpnctl $DIR/boot_hook.sh; $DIR/xray version | head -1"
+tvcp "$ROOT/tv/vpnd.js" "$DIR/vpnd.js"
+tv "sed -i 's/\\r\$//' $DIR/vpnctl $DIR/boot_hook.sh; chmod +x $DIR/xray $DIR/vpnctl $DIR/boot_hook.sh; $DIR/xray version | head -1; $DIR/vpnctl daemon start"
 
 echo "==> Installing the app"
 tvcp "$IPK" /tmp/xv.ipk
