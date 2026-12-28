@@ -172,13 +172,13 @@
     var cmd = 'P=$(cat ' + DIR + '/xray.pid 2>/dev/null); if [ -n "$P" ] && kill -0 $P 2>/dev/null; then echo run=1; ' +
       "echo up=$(awk -v s=$(awk '{print $22}' /proc/$P/stat 2>/dev/null) 'NR==1{printf \"%d\", $1 - s/100}' /proc/uptime 2>/dev/null); else echo run=0; fi; " +
       'ip link show xray-tun >/dev/null 2>&1 && echo tun=1 || echo tun=0; ' +
-      "ip route | awk '/^default/{print \"iface=\"$5; exit}'; " +
-      "ip -4 addr show wlan0 2>/dev/null | awk '/inet /{split($2,a,\"/\"); print \"lan=\"a[1]; exit}'; " +
+      "IF=$(ip route | awk '/^default/ && $5 != \"xray-tun\" {for(i=1;i<=NF;i++) if($i==\"dev\" && $(i+1)!=\"xray-tun\"){print $(i+1); exit}}'); echo \"iface=$IF\"; " +
+      "for d in \"$IF\" wlan0 eth0; do [ -n \"$d\" ] || continue; L=$(ip -4 addr show \"$d\" 2>/dev/null | awk '/inet /{split($2,a,\"/\"); print a[1]; exit}'); [ -n \"$L\" ] && { echo \"lan=$L\"; break; }; done; " +
       '[ -f ' + DIR + '/.autostart ] && echo auto=1 || echo auto=0; ' +
       '[ -f ' + DIR + '/.failed ] && echo failed=1 || echo failed=0; ' +
       "sed -n 's/^ *\"address\": *\"\\([^\"]*\\)\".*/addr=\\1/p; s/^ *\"port\": *\\([0-9]*\\).*/port=\\1/p' " + DIR + '/config.json 2>/dev/null | head -2' +
-      (withIp ? '; [ "$(curl -s -m 6 -o /dev/null -w %{http_code} https://www.gstatic.com/generate_204 2>/dev/null)" = 204 ] && echo online=1 || echo online=0; ' +
-        'echo ip=$(curl -sf -m 5 https://api.ipify.org 2>/dev/null || curl -sf -m 5 https://ifconfig.me/ip 2>/dev/null)' : '');
+      (withIp ? '; [ "$(curl -4 -s -m 6 -o /dev/null -w %{http_code} https://www.gstatic.com/generate_204 2>/dev/null)" = 204 ] && echo online=1 || echo online=0; ' +
+        'echo ip=$(curl -4 -sf -m 5 https://api.ipify.org 2>/dev/null || curl -4 -sf -m 5 https://ifconfig.me/ip 2>/dev/null)' : '');
     return sh(cmd).then(function (out) {
       var m = {};
       out.split('\n').forEach(function (l) { var i = l.indexOf('='); if (i > 0) m[l.slice(0, i)] = l.slice(i + 1).trim(); });
@@ -282,7 +282,9 @@
   var devHeaders = null;
   function deviceHeaders() {
     if (devHeaders) return Promise.resolve(devHeaders);
-    var cmd = "cat /sys/class/net/wlan0/address | tr -d ':\\n' | openssl dgst -sha256 | awk '{print $NF}'; " +
+    var iface = (net.iface && /^[a-z0-9._-]+$/i.test(net.iface)) ? net.iface : 'eth0';
+    var cmd = "MAC=$(cat /sys/class/net/wlan0/address 2>/dev/null || cat /sys/class/net/" + iface + "/address 2>/dev/null || cat /sys/class/net/eth0/address 2>/dev/null); " +
+      "[ -n \"$MAC\" ] && printf '%s' \"$MAC\" | tr -d ':\\n' | openssl dgst -sha256 | awk '{print $NF}' || echo ''; " +
       "sed -n 's/.*release \\([0-9.]*\\).*/\\1/p' /etc/starfish-release | head -1";
     return Promise.all([
       sh(cmd),
@@ -296,7 +298,7 @@
 
   function fetchSub(url) {
     return deviceHeaders().then(function (d) {
-      var cmd = 'curl -sL -m 25 -A ' + q('XrayVPN-webOS/0.1') +
+      var cmd = 'curl -sL -m 25 -A ' + q('XrayVPN-webOS/0.4') +
         ' -H ' + q('x-hwid: ' + d.hwid) + ' -H ' + q('x-device-os: webOS') +
         ' -H ' + q('x-ver-os: ' + d.os) + ' -H ' + q('x-device-model: ' + d.model) +
         ' -D /tmp/xv_hdr -o /tmp/xv_sub -w "%{http_code}" ' + q(url) + '; echo " rc=$?"; ' +
@@ -339,29 +341,33 @@
     text = text.trim();
     if (!text) return Promise.resolve();
     var lines = text.split(/\s*\n\s*/).filter(Boolean);
-    var chain = Promise.resolve(), added = 0;
+    var chain = Promise.resolve(), addedSubs = [], addedManual = [], added = 0;
     lines.forEach(function (line) {
       chain = chain.then(function () {
         if (/^https?:\/\//i.test(line)) {
           return fetchSub(line).then(function (r) {
-            var servers = r.servers;
-            var ex = S.subs.filter(function (s) { return s.url === line; })[0];
-            if (ex) { ex.servers = servers; ex.info = r.info; ex.updated = Date.now(); S.tab = ex.id; }
-            else { var id = uid(); S.subs.push({ id: id, name: hostOf(line), url: line, updated: Date.now(), servers: servers, info: r.info }); S.tab = id; }
-            added += servers.length;
+            addedSubs.push({ url: line, servers: r.servers, info: r.info });
+            added += r.servers.length;
           });
         }
         var s = XParse.safeParse(line);
         if (s.error) throw new Error(s.error);
-        S.manual.push(s); S.tab = 'manual'; added++;
+        addedManual.push(s); added++;
       });
     });
-    return chain.then(function () { save(); render(); toast(t('addedN') + added); })
-      .catch(function (e) {
-        // A toast vanishes in seconds: keep the failure on screen, with a retry for the same input.
-        lastAdd = text; save(); render();
-        showLog(t('addFailH'), null, errText(e), true, 'readd', 'close');
+    return chain.then(function () {
+      addedSubs.forEach(function (item) {
+        var ex = S.subs.filter(function (s) { return s.url === item.url; })[0];
+        if (ex) { ex.servers = item.servers; ex.info = item.info; ex.updated = Date.now(); S.tab = ex.id; }
+        else { var id = uid(); S.subs.push({ id: id, name: hostOf(item.url), url: item.url, updated: Date.now(), servers: item.servers, info: item.info }); S.tab = id; }
       });
+      if (addedManual.length) { S.manual = S.manual.concat(addedManual); S.tab = 'manual'; }
+      save(); render(); toast(t('addedN') + added);
+    }).catch(function (e) {
+      // A toast vanishes in seconds: keep the failure on screen, with a retry for the same input.
+      lastAdd = text; save(); render();
+      showLog(t('addFailH'), null, errText(e), true, 'readd', 'close');
+    });
   }
 
   function refreshSubs() {
@@ -382,15 +388,18 @@
   function pingAll() {
     // The tunnel intercepts probe connections and every server would show ~1 ms.
     if (net.running) { toast(t('pingOff')); return; }
-    var list = curServers(), lines = [];
-    list.forEach(function (s, i) {
+    var list = curServers(), cmds = [], batches = [], i;
+    list.forEach(function (s, idx) {
       if (s.error || s.udp || !/^[A-Za-z0-9.:\-]+$/.test(s.address)) return;
-      lines.push('(t=$(curl -s -m 4 -o /dev/null -w "%{time_connect}" telnet://' + s.address + ':' + s.port + ' </dev/null 2>/dev/null); echo "' + i + ' $t") &');
+      var host = s.address.indexOf(':') >= 0 ? '[' + s.address + ']' : s.address;
+      cmds.push('(t=$(LC_ALL=C curl -s -m 4 -o /dev/null -w "%{time_connect}" telnet://' + host + ':' + s.port + ' </dev/null 2>/dev/null); echo "' + idx + ' $t") &');
     });
-    if (!lines.length) { toast(t('pingNone')); return; }
-    setBusy(true); toast(t('pingN') + lines.length, 15000);
-    var cmd = lines.join('\n') + '\nwait';
-    return sh(cmd).then(function (out) {
+    if (!cmds.length) { toast(t('pingNone')); return; }
+    setBusy(true); toast(t('pingN') + cmds.length, 15000);
+    // Batch into chunks of 12 to avoid spawning ~100 concurrent curl processes on an 800 MB TV.
+    for (i = 0; i < cmds.length; i += 12) batches.push(cmds.slice(i, i + 12).join('\n') + '\nwait');
+    var cmd = batches.join('\n');
+    return sh(cmd, Math.max(45000, batches.length * 6000)).then(function (out) {
       out.split('\n').forEach(function (l) {
         var m = /^(\d+) ([\d.]+)/.exec(l.trim());
         if (!m) return;
@@ -469,7 +478,7 @@
   function showPhone() {
     if (!net.lan) { toast(t('noLan')); return; }
     if (modalOpen) closeModal();
-    sh('rm -f /tmp/xv_add.txt; (node ' + Luna.APP_DIR + '/addsrv.js >/tmp/xv_srv.log 2>&1 & echo $! >/tmp/xv_srv.pid)').then(function () {
+    sh('kill $(cat /tmp/xv_srv.pid 2>/dev/null) 2>/dev/null; rm -f /tmp/xv_add.txt; (node ' + Luna.APP_DIR + '/addsrv.js >/tmp/xv_srv.log 2>&1 & echo $! >/tmp/xv_srv.pid)').then(function () {
       var url = 'http://' + net.lan + ':8088';
       openModal('<div class="phone"><div class="l"><h2>' + esc(t('phoneH')) + '</h2><div class="steps">' +
         '<div class="step"><i>1</i><span>' + esc(t('step1')) + '</span></div>' +
@@ -485,7 +494,7 @@
           closeModal(); addInput(txt);
         });
       }, 2000);
-    });
+    }).catch(function (e) { toast(t('toastErr') + errText(e), 6000); });
   }
 
   function sw(on) { return '<span class="sw' + (on ? ' on' : '') + '"></span>'; }
@@ -530,11 +539,13 @@
       case 'set-ru': S.settings.ruDirect = !S.settings.ruDirect; save(); showSettings('set-ru'); break;
       case 'set-auto': {
         var want = S.settings.autostart ? 'off' : 'on';
-        sh(VPNCTL + ' autostart ' + want).then(function () { return refreshStatus(false); }).then(function () { showSettings('set-auto'); });
+        sh(VPNCTL + ' autostart ' + want).then(function () { return refreshStatus(false); }).then(function () { showSettings('set-auto'); })
+          .catch(function (e) { toast(t('toastErr') + errText(e), 6000); });
         break;
       }
       case 'ip': closeModal(); toast(t('checkingIp'), 10000); refreshStatus(true).then(function () { renderHero(); toast(net.ip ? t('extIpIs') + net.ip : t('ipNone')); }); break;
-      case 'log': sh('tail -9 ' + DIR + '/xray.log 2>&1').then(function (txt) { showLog(t('log'), txt); }); break;
+      case 'log': sh('tail -9 ' + DIR + '/xray.log 2>&1').then(function (txt) { showLog(t('log'), txt); })
+        .catch(function (e) { toast(t('toastErr') + errText(e), 6000); }); break;
       case 'delsub': {
         // Deleting the subscription that holds the connected server must not leave a tunnel running with no
         // server on screen: stop it.

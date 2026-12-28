@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
 
-  var PRIVATE = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '127.0.0.0/8'];
+  var PRIVATE = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '127.0.0.0/8', 'fc00::/7', 'fe80::/10', '::1/128'];
   var RU_DOMAINS = ['regexp:\\.ru$', 'regexp:\\.su$', 'regexp:\\.xn--p1ai$', 'regexp:\\.xn--80asehdb$'];
 
   function isIp(h) { return /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.indexOf(':') >= 0; }

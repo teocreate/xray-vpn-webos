@@ -34,17 +34,40 @@
     return o;
   }
 
-  var URI_RE = /^([a-z0-9]+):\/\/(?:([^@\/?#]*)@)?(\[[^\]]+\]|[^:\/?#]+)(?::(\d+))?\/?(?:\?([^#]*))?(?:#(.*))?$/i;
-
   function splitUri(uri) {
-    var m = URI_RE.exec(uri.trim());
+    var s = uri.trim();
+    var m = /^([a-z0-9]+):\/\//i.exec(s);
     if (!m) throw new Error(M('parse'));
-    var host = m[3];
+    var scheme = m[1].toLowerCase(), rest = s.slice(m[0].length);
+    var name = '', hi = rest.indexOf('#');
+    if (hi >= 0) { name = dec(rest.slice(hi + 1)); rest = rest.slice(0, hi); }
+    var qs = '', qi = rest.indexOf('?');
+    if (qi >= 0) { qs = rest.slice(qi + 1); rest = rest.slice(0, qi); }
+    rest = rest.replace(/\/$/, '');
+    var user = '', at = rest.lastIndexOf('@'), hp = rest;
+    if (at >= 0) { user = dec(rest.slice(0, at)); hp = rest.slice(at + 1); }
+    var hm = /^(\[[^\]]+\]|[^:\/?#]+)(?::(\d+))?$/.exec(hp);
+    if (!hm) throw new Error(M('parse'));
+    var host = hm[1];
     if (host.charAt(0) === '[') host = host.slice(1, -1);
     return {
-      scheme: m[1].toLowerCase(), user: dec(m[2] || ''), host: host,
-      port: m[4] ? parseInt(m[4], 10) : 0, q: qparse(m[5]), name: dec(m[6] || '')
+      scheme: scheme, user: user, host: host,
+      port: hm[2] ? parseInt(hm[2], 10) : 0, q: qparse(qs), name: name
     };
+  }
+
+  function normalizePin(v) {
+    return String(v || '').split(',').map(function (p) {
+      return p.trim().replace(/^sha256[:/]/i, '').replace(/:/g, '');
+    }).filter(Boolean).join(',');
+  }
+
+  function applyFinalMask(s, fm) {
+    if (!fm) return;
+    try {
+      var parsed = JSON.parse(fm);
+      if (parsed && typeof parsed === 'object') s.finalmask = parsed;
+    } catch (e) { /* ignore unsupported or malformed finalmask */ }
   }
 
   function applyStream(q, defSec) {
@@ -53,7 +76,8 @@
     if (net === 'splithttp') net = 'xhttp';
     var s = { network: net };
     if (net === 'ws') {
-      s.wsSettings = { path: q.path || '/', headers: q.host ? { Host: q.host } : {} };
+      s.wsSettings = { path: q.path || '/' };
+      if (q.host) s.wsSettings.host = q.host;
     } else if (net === 'grpc') {
       s.grpcSettings = { serviceName: q.serviceName || q.path || '', multiMode: q.mode === 'multi' };
     } else if (net === 'httpupgrade') {
@@ -86,9 +110,12 @@
       s.security = 'tls';
       var tls = { serverName: q.sni || q.host || '' };
       if (q.fp) tls.fingerprint = q.fp;
-      if (q.alpn) tls.alpn = q.alpn.split(',');
+      if (q.alpn) tls.alpn = Array.isArray(q.alpn) ? q.alpn : String(q.alpn).split(',');
+      var pin = normalizePin(q.pcs || q.pinSHA256 || '');
+      if (pin) tls.pinnedPeerCertSha256 = pin;
       s.tlsSettings = tls;
     }
+    applyFinalMask(s, q.fm);
     return s;
   }
 
@@ -123,7 +150,7 @@
     var host = j.add, port = parseInt(j.port, 10);
     if (!j.id || !host || !port) throw new Error(M('vmess'));
     var q = { type: j.net || 'tcp', path: j.path, host: j.host, headerType: j.type,
-      security: j.tls === 'tls' ? 'tls' : 'none', sni: j.sni, alpn: j.alpn, fp: j.fp,
+      security: j.tls === 'tls' ? 'tls' : 'none', sni: j.sni, alpn: j.alpn, fp: j.fp, pcs: j.pcs,
       serviceName: j.path, mode: j.type === 'multi' ? 'multi' : '' };
     var st = applyStream(q, 'none');
     return info(j.ps, 'vmess', host, port, st, {
@@ -162,15 +189,20 @@
   }
 
   function hysteria2(u) {
-    if (!u.host || !u.port) throw new Error(M('hy2'));
+    var port = u.port || 443;
+    if (!u.host) throw new Error(M('hy2'));
     if (u.q.obfs) throw new Error(M('hy2obfs'));
     if (u.q.insecure === '1' || u.q.allowInsecure === '1') throw new Error('insecure=1: ' + M('insecure'));
+    var tls = { serverName: u.q.sni || u.host, alpn: ['h3'] };
+    var pin = normalizePin(u.q.pinSHA256 || u.q.pcs || '');
+    if (pin) tls.pinnedPeerCertSha256 = pin;
     var st = { network: 'hysteria', security: 'tls',
-      tlsSettings: { serverName: u.q.sni || u.host, alpn: ['h3'] },
+      tlsSettings: tls,
       hysteriaSettings: { version: 2, auth: u.user } };
-    var o = info(u.name, 'hysteria2', u.host, u.port, st, {
+    applyFinalMask(st, u.q.fm);
+    var o = info(u.name, 'hysteria2', u.host, port, st, {
       tag: 'proxy', protocol: 'hysteria',
-      settings: { version: 2, address: u.host, port: u.port }, streamSettings: st });
+      settings: { version: 2, address: u.host, port: port }, streamSettings: st });
     o.udp = true; // can't be TCP-pinged
     return o;
   }
@@ -208,7 +240,7 @@
         return o.protocol && ['freedom', 'blackhole', 'dns', 'loopback'].indexOf(o.protocol) < 0;
       });
       if (!obs.length) return;
-      var o = obs[0], addr = '', port = 0;
+      var o = obs.filter(function (x) { return x.tag === 'proxy'; })[0] || obs[0], addr = '', port = 0;
       var v = o.settings && (o.settings.vnext || o.settings.servers);
       if (v && v[0]) { addr = v[0].address; port = v[0].port; }
       else if (o.settings) { addr = o.settings.address || ''; port = o.settings.port || 0; }

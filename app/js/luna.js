@@ -103,11 +103,11 @@
   }
 
   // Keep the Homebrew Channel service from idling out (it exits ~30 s after the last call) while it is the only
-  // path. One call in flight at most; not needed while vpnd answers.
+  // path. One call in flight at most; skipped whenever vpnd is configured and healthy.
   var kaBusy = false;
   function keepAlive() {
     setInterval(function () {
-      if (kaBusy || Date.now() < daemonOkUntil) return;
+      if (kaBusy || (token && Date.now() >= daemonDownUntil) || Date.now() < daemonOkUntil) return;
       kaBusy = true;
       call(HB, { command: 'true' }, 8000)
         .then(function () { kaBusy = false; }, function () { kaBusy = false; });
